@@ -83,7 +83,7 @@
   }
   function newGame(o) {
     const st = {
-      board: Array(SZ).fill(null), hands: [o.decks[0].slice(), o.decks[1].slice()], voids: [[], []],
+      board: Array(SZ).fill(null), hands: [o.decks[0].slice(), o.decks[1].slice()], voids: [[], []], vt: [[], []], tg: 0,
       start: o.start | 0, tok: o.start | 0, mv: 0, turn: o.start | 0, rng: (o.seed | 0) || 1,
       rules: Object.assign({ elem: true }, o.rules || {}), shield: [-1, -1], ret: [], q: [], nid: 1, fb: null, defer: [], inDrain: false,
       over: false, res: null, log: [], fx: [], last: null,
@@ -93,12 +93,15 @@
   }
   function clone(st) {
     return {
-      board: st.board.map(c => c && Object.assign({}, c, { sl: c.sl.slice() })), hands: [st.hands[0].slice(), st.hands[1].slice()],
-      voids: [st.voids[0].slice(), st.voids[1].slice()], start: st.start, tok: st.tok, mv: st.mv, turn: st.turn, rng: st.rng,
+      board: st.board.map(c => c && Object.assign({}, c, { sl: c.sl.slice(), slp: c.slp ? c.slp.slice() : [] })), hands: [st.hands[0].slice(), st.hands[1].slice()],
+      voids: [st.voids[0].slice(), st.voids[1].slice()], vt: [st.vt[0].slice(), st.vt[1].slice()], tg: st.tg, start: st.start, tok: st.tok, mv: st.mv, turn: st.turn, rng: st.rng,
       rules: st.rules, shield: st.shield.slice(), ret: st.ret.map(x => Object.assign({}, x)), q: [], nid: st.nid, fb: st.fb && Object.assign({}, st.fb), defer: [], inDrain: false,
       over: st.over, res: st.res, log: [], fx: [], last: null, quiet: true,
     };
   }
+  /* Void เก็บ "วัตถุ" ที่ติดแท็กได้ (tag) เพื่อให้ผล "คืนการ์ดเมื่อจบเทิร์นถัดไป" ตามวัตถุที่เข้า Void ครั้งนั้น (FAQ BABADOO/MORLIS) */
+  function vpush(st, p, code, tag) { st.voids[p].push(code); while (st.vt[p].length < st.voids[p].length - 1) st.vt[p].push(0); st.vt[p].push(tag || 0); }
+  function vtake(st, p, k) { const code = st.voids[p].splice(k, 1)[0]; const tag = st.vt[p].splice(k, 1)[0] || 0; if (tag) for (let i = st.ret.length - 1; i >= 0; i--) if (st.ret[i].tag === tag) st.ret.splice(i, 1); return code; }
   const say = (st, t) => { if (!st.quiet) st.log.push(t); };
   const PN = ['ฝั่ง A', 'ฝั่ง B'];
   const cn = c => (CARD[c] ? CARD[c].n : c);
@@ -163,7 +166,7 @@
   }
   /** preview for UI: which enemy cells would be snatched if `code` were summoned at `x` by p (ignores abilities) */
   function previewSnatch(st, p, code, x) {
-    const t = clone(st); t.board[x] = { c: code, o: p, k: p, w: 0, t: st.mv, sn: 0, noSn: -1, u: false, id: 9999, sl: [] };
+    const t = clone(st); t.board[x] = { c: code, o: p, k: p, w: 0, t: st.mv, sn: 0, noSn: -1, u: false, id: 9999, sl: [], slp: [] };
     const out = [], init = []; for (const d of CARD[code].d) { const j = step(x, d, p); if (j >= 0 && t.board[j] && t.board[j].k !== p && !init.includes(j)) { init.push(j); if (canMain(t, x, j)) out.push(j); } }
     if (init.length > 1) return out.filter(j => !AB[t.board[j].c].s.tog || t.board[j].k !== t.board[j].o);
     return out;
@@ -177,7 +180,7 @@
       const d = st.board[j]; if (!d || d.k === a.k) continue;
       if (d.o === a.k) st.q.push({ idx: j, id: d.id, byId: a.id });
       say(st, `${cn(a.c)} ${how} ${cn(d.c)} (${cellName(j)})`);
-      d.k = a.k; a.sn++; a.sl.push(d.id); n++; fx(st, 'flip', j);
+      if (!a.slp) a.slp = a.sl.map(() => 0); a.slp.push(pw(st, j)); d.k = a.k; a.sn++; a.sl.push(d.id); n++; fx(st, 'flip', j);
     }
     return n;
   }
@@ -185,10 +188,15 @@
   function* resolveMain(st, idx, byAb) {
     const me = st.board[idx]; if (!me || me.noSn === st.mv) return 0;
     const ts = [];
-    for (const d of CARD[me.c].d) { const j = step(idx, d, me.k); if (j >= 0 && st.board[j] && st.board[j].k !== me.k && !ts.includes(j)) ts.push(j); }
+    for (const d of CARD[me.c].d) { const j = step(idx, d, me.o); /* 10.1.2: อ่านทิศ Snatch-Sight จากมุมมองของ "เจ้าของ" การ์ด */ if (j >= 0 && st.board[j] && st.board[j].k !== me.k && !ts.includes(j)) ts.push(j); }
     if (!st.quiet) for (const j of ts) { const dd = st.board[j], b0 = CARD[dd.c].p, now = pw(st, j); if (now !== b0) say(st, `${cn(dd.c)} พลังลดจาก ${b0} เหลือ ${now} (ความสามารถของฝั่งที่กำลังเล่น)`); }
     let ok = ts.filter(j => canMain(st, idx, j, byAb));
     if (ts.length > 1) ok = ok.filter(j => !(AB[st.board[j].c].s.tog && st.board[j].k === st.board[j].o)); /* 10.1.4: นับจากชุดผู้เข้าข่ายเบื้องต้น แม้ตัวอื่นจะมี Ward */
+    if (!st.quiet) for (const j of ts) { /* บอกเหตุผลที่ยึดไม่สำเร็จ ให้ผู้เล่นเห็นว่าทำไม */
+      if (ok.includes(j)) continue; const dd = st.board[j], w = immune(st, idx, j, byAb);
+      const why = w === 'ward' ? 'มี Ward' : w === 'shield' ? 'ถูกป้องกันจากความสามารถ' : w ? 'ติดเงื่อนไขห้ามถูก Snatch' : (ts.length > 1 && AB[dd.c].s.tog && dd.k === dd.o && canMain(st, idx, j, byAb)) ? 'ห้ามถูก Snatch พร้อม Momon อื่น (มี Momon ฝ่ายตรงข้ามอื่นอยู่ในระยะเล็งด้วย)' : 'พลัง/ธาตุไม่ชนะ';
+      say(st, `${cn(me.c)} ยึด ${cn(dd.c)} (${cellName(j)}) ไม่ได้: ${why}`);
+    }
     return doSnatch(st, idx, ok, 'ยึด');
   }
   function* flushBack(st, depth) {
@@ -196,8 +204,9 @@
       const e = st.q.shift(); const c = st.board[e.idx];
       if (!c || c.id !== e.id || c.k !== c.o) continue;
       const ab = AB[c.c]; if (!ab.back) continue;
-      if (ab.once && c.u) continue; c.u = true;
-      yield* runList(st, e.idx, ab.back, depth, { byId: e.byId });
+      if (ab.once && c.u) continue;
+      const sn0 = c.sn; yield* runList(st, e.idx, ab.back, depth, { byId: e.byId });
+      if (ab.once) { const c2 = st.board.find(z => z && z.id === e.id); if (c2 && c2.sn > sn0) c2.u = true; } /* FAQ FROSTROAR: นับว่าใช้แล้วเมื่อ Snatch สำเร็จจริงเท่านั้น */
     }
   }
   function* incite(st, idx, depth) {
@@ -232,7 +241,7 @@
     const hi = st.hands[p].indexOf(code); if (hi < 0) throw new Error('card not in hand');
     if (st.board[x]) throw new Error('cell occupied');
     st.hands[p].splice(hi, 1);
-    st.board[x] = { c: code, o: p, k: p, w: 0, t: st.mv, sn: 0, noSn: -1, u: false, id: st.nid++, sl: [] };
+    st.board[x] = { c: code, o: p, k: p, w: 0, t: st.mv, sn: 0, noSn: -1, u: false, id: st.nid++, sl: [], slp: [] };
     say(st, `${PN[p]} summon ${cn(code)} ที่ ${cellName(x)}`); fx(st, 'place', x);
     if (eff) { st.defer.push({ id: st.board[x].id }); return; }
     yield* pkg(st, x, depth, false);
@@ -266,7 +275,7 @@
     if (f.side === 'a' && c.k !== X.p) return false;
     if (f.side === 'e' && c.k === X.p) return false;
     if (f.el.length && !f.el.includes(CARD[c.c].e)) return false;
-    if (f.rng === 1 && (j === X.idx || dist(X.idx, j) !== 1)) return false;
+    if (f.rng === 1 && !(j === X.idx && f.side === 'a') && dist(X.idx, j) !== 1) return false; /* FAQ PIEDODON: ตัวเองนับว่าอยู่ใน 1 ช่องจากตัวเอง */
     if (f.rng === 2 && dist(X.idx, j) < 2) return false;
     if (f.pmax != null && pw(st, j) > f.pmax) return false;
     if (f.pmin != null && pw(st, j) < f.pmin) return false;
@@ -295,11 +304,32 @@
   function handOf(st, p, el, extra) { return [...new Set(st.hands[p].filter(c => (!el || CARD[c].e === el) && (!extra || extra(CARD[c]))))]; }
   function weakest(st, p) { return st.hands[p].slice().sort((a, b) => (CARD[a].s - CARD[b].s) || (CARD[a].p - CARD[b].p) || (a < b ? -1 : 1))[0]; }
 
+  /* ความสามารถที่ต้องมีเป้าหมาย: ถ้าไม่มีเป้าหมายที่ถูกกฎเลย ความสามารถไม่ถูกใช้ (ไม่จ่ายค่าใช้จ่าย ไม่ได้ผลใด ๆ) ตาม FAQ CYROPE/BRAVEON/TEMPELONG/TIDECOIL/GRAVALORD */
+  function targetCands(st, X, s0) {
+    let s = s0.trim().replace(/^then\s+/i, '').replace(/^(?:if [^,]*?,\s*)+/i, '').replace(/^(?:you|i|this momon) may\s+/i, '');
+    const L = s.toLowerCase().replace(/\s+/g, ' ').trim(); let m;
+    const cs = f => cellsWhere(st, j => cellOk(st, X, f, j));
+    if ((m = L.match(/^i gain ward, and (.*)$/))) return targetCands(st, X, m[1]);
+    if ((m = L.match(/^incite (.*)$/)) && m[1] !== 'me') { const f = parseF(m[1]); if (f.side === 'any') f.side = 'a'; return cs(f); }
+    if ((m = L.match(/^swap me with (.*)$/))) { const f = parseF(m[1]); f.excl = true; return cs(f); }
+    if ((m = L.match(/^move (.*?) to (?:any )?empty spaces? ?(.*?)( and i may snatch them)?$/))) {
+      const f = parseF(m[1]); f.rng = 0; if (f.side === 'any') f.side = 'a'; if (/^another/.test(m[1])) f.excl = true;
+      const dr = /within 1 space of me/.test(m[2]) ? 1 : 0;
+      if (!cellsWhere(st, d => !st.board[d] && (!dr || (d !== X.idx && dist(X.idx, d) === 1))).length) return [];
+      return cs(f);
+    }
+    if (/gains? ward/.test(L) && /\btarget\b/.test(L)) { const f = parseF(L.replace(/ gains? ward.*$/, '')); if (f.side === 'any') f.side = 'a'; if (!f.up && !/^another|^other/.test(L)) f.excl = false; return cs(f); }
+    if (/^put target ally momon/.test(L)) { const f = parseF('ally'); return cs(f); }
+    if (/snatch/.test(L) && !/snatched|snatch again|can't snatch/.test(L) && (/\btarget\b/.test(L) || /up to \d/.test(L))) { const f = parseF((L.match(/snatch (.*)$/) || [])[1] || ''); f.side = 'e'; return cs(f); }
+    return null;
+  }
   function* runList(st, idx, sents, depth, extra) {
     const c = st.board[idx]; if (!c || depth > 3) return idx;
     const X = { idx, id: c.id, p: c.k, did: null, rev: null, depth, byId: extra && extra.byId, after: null };
+    for (const s of sents) { const t = targetCands(st, X, s); if (t && !t.length) return idx; }
     for (const s of sents) {
-      const cur = st.board[X.idx]; if (!cur || cur.id !== X.id) break;
+      const cur = st.board[X.idx]; if (!cur || cur.id !== X.id) X.gone = true; /* ความสามารถที่ทริกเกอร์แล้วทำงานต่อได้แม้ต้นทางออกจาก Arena (FAQ CATULA) */
+      if (X.gone && !/^(?:then\s+)?(?:if (?:you|i) do,\s*)?summon 1 \[/i.test(s.trim())) continue;
       yield* sent(st, X, s);
     }
     return X.idx;
@@ -315,7 +345,7 @@
       else if ((m = s.match(/^if there is another ally momon with power (\d+) or more,\s*/i))) { if (!cellsWhere(st, j => j !== X.idx && st.board[j] && st.board[j].k === X.p && pw(st, j) >= +m[1]).length) return; }
       else if ((m = s.match(/^if there are (\d+) or more other ally momons within 1 space of me,\s*/i))) { if (cnt(st, X.idx, X.p, true) < +m[1]) return; }
       else if ((m = s.match(/^if there are (\d+) or more enemy momons within 1 space of me,\s*/i))) { if (cnt(st, X.idx, X.p, false) < +m[1]) return; }
-      else if ((m = s.match(/^if i snatched a momon with power (\d+) or more,\s*/i))) { const c = me(); if (!c || !c.sl.some(id => { const z = st.board.find(q => q && q.id === id); return z && CARD[z.c].p >= +m[1]; })) return; }
+      else if ((m = s.match(/^if i snatched a momon with power (\d+) or more,\s*/i))) { const c = me(); if (!c || !(c.slp || []).some(v => v >= +m[1])) return; } /* FAQ LIGHTON: ใช้พลัง ณ เวลาที่ Snatch สำเร็จ */
       else break;
       s = s.slice(m[0].length);
     }
@@ -327,15 +357,15 @@
     if ((m = L.match(/^reveal 1 \[(\w)\] momon from your hand(?: and put it into your void| into your void)$/))) {
       const el = EL[m[1].toUpperCase()]; const opts = handOf(st, X.p, el);
       if (!opts.length) { X.did = false; return; }
-      const r = yield ask(X, 'card', 'cost', opts.map(c => ({ c })), true, `เปิดการ์ดธาตุ ${el} จากมือลง Void`);
+      const r = yield ask(X, 'card', 'cost', opts.map(c => ({ c })), opt, `เปิดการ์ดธาตุ ${el} จากมือลง Void${opt ? '' : ' (บังคับ)'}`);
       if (r < 0) { X.did = false; return; }
-      st.hands[X.p].splice(st.hands[X.p].indexOf(opts[r]), 1); st.voids[X.p].push(opts[r]); X.rev = opts[r]; X.did = true;
+      st.hands[X.p].splice(st.hands[X.p].indexOf(opts[r]), 1); vpush(st, X.p, opts[r]); X.rev = opts[r]; X.did = true;
       say(st, `เปิด ${cn(opts[r])} จากมือลง Void`); return;
     }
     if (L === 'put 1 card from your hand into your void') {
       const opts = handOf(st, X.p); if (!opts.length) return;
       const r = yield ask(X, 'card', 'cost', opts.map(c => ({ c })), false, 'เลือกการ์ด 1 ใบจากมือใส่ Void');
-      st.hands[X.p].splice(st.hands[X.p].indexOf(opts[r]), 1); st.voids[X.p].push(opts[r]); say(st, `ใส่ ${cn(opts[r])} ลง Void`); X.did = true; return;
+      st.hands[X.p].splice(st.hands[X.p].indexOf(opts[r]), 1); vpush(st, X.p, opts[r]); say(st, `ใส่ ${cn(opts[r])} ลง Void`); X.did = true; return;
     }
 
     /* --- ward --- */
@@ -356,11 +386,11 @@
     if (/^i can't snatch again this turn|^this card can't snatch until the end of this turn/.test(L)) { const c = me(); if (c) c.noSn = st.mv; return; }
     if (/^put 1 random card from target opponent's hand into their void/.test(L)) {
       const o = 1 - X.p; const h = st.hands[o]; if (!h.length) { X.rnd = null; return; }
-      const k = Math.floor(rnd(st) * h.length); const code = h.splice(k, 1)[0]; st.voids[o].push(code); X.rnd = { p: o, code };
+      const k = Math.floor(rnd(st) * h.length); const code = h.splice(k, 1)[0]; const tag = ++st.tg; vpush(st, o, code, tag); X.rnd = { p: o, code, tag };
       say(st, `สุ่มการ์ดจากมือ ${PN[o]} ลง Void`); return;
     }
     if (/^return that card to its owner's hand at the end of their next turn/.test(L)) {
-      if (X.rnd) { const v = st.voids[X.rnd.p]; v.splice(v.lastIndexOf(X.rnd.code), 1); st.ret.push({ p: X.rnd.p, code: X.rnd.code, at: st.mv + 1 }); } return;
+      if (X.rnd) st.ret.push({ p: X.rnd.p, code: X.rnd.code, at: st.mv + 1, tag: X.rnd.tag }); return;
     }
     if (/^your opponent chooses 1 card from their hand and puts it into their void/.test(L)) {
       const o = 1 - X.p; if (!st.hands[o].length) return;
@@ -368,7 +398,7 @@
       const opts = [...new Set(st.hands[o])].map(c => ({ c }));
       const r = yield { who: o, kind: 'card', act: 'oppdiscard', opts, optional: false, text: 'ฝ่ายตรงข้ามสั่งให้คุณเลือกการ์ด 1 ใบจากมือใส่ Void', src: X.idx };
       const code = opts[r >= 0 && r < opts.length ? r : 0].c;
-      st.hands[o].splice(st.hands[o].indexOf(code), 1); st.voids[o].push(code); say(st, `${PN[o]} ทิ้ง ${cn(code)} ลง Void`); return;
+      st.hands[o].splice(st.hands[o].indexOf(code), 1); vpush(st, o, code); say(st, `${PN[o]} ทิ้ง ${cn(code)} ลง Void`); return;
     }
 
     /* --- incite --- */
@@ -419,10 +449,10 @@
 
     /* --- put ally into void + summon --- */
     if ((m = L.match(/^put target ally momon into its owner's void/))) {
-      const f = parseF('ally'); f.excl = true;
+      const f = parseF('ally'); /* FAQ CATULA: ไม่ได้ยกเว้นตัวเอง จึงเลือกตัวเองได้ */
       const j = yield* pickCells(st, X, cellsWhere(st, k => cellOk(st, X, f, k)), opt, 'void', 'เลือกการ์ดฝั่งเราที่จะใส่ Void');
       if (j < 0) { X.did = false; return; }
-      const card = st.board[j]; st.board[j] = null; st.voids[card.o].push(card.c); X.free = j; X.did = true; fx(st, 'void', j); say(st, `${cn(card.c)} ลง Void`); return;
+      const card = st.board[j]; st.board[j] = null; vpush(st, card.o, card.c); X.free = j; X.did = true; fx(st, 'void', j); say(st, `${cn(card.c)} ลง Void`); return;
     }
     if ((m = L.match(/^summon 1 \[(\w)\] momon with (\d) stars or less from your hand to that space/))) {
       const el = EL[m[1].toUpperCase()], mx = +m[2];
@@ -437,16 +467,17 @@
     if ((m = L.match(/^(?:i|this momon) may snatch (.*)$|^snatch (.*)$|^(.*)$/)) && /snatch/.test(L) && !/snatched/.test(L)) {
       const body = (L.match(/snatch (.*)$/) || [])[1] || '';
       const f = parseF(body); f.side = 'e';
-      const lst = () => cellsWhere(st, j => cellOk(st, X, f, j) && !immune(st, X.idx, j, true));
+      const lst = () => cellsWhere(st, j => cellOk(st, X, f, j)); /* FAQ DRABLITZ: เป้าหมายที่มี Ward/ข้อห้ามยังเป็นเป้าหมายที่ถูกกฎ แต่ Snatch จะไม่สำเร็จ */
       let chosen = [];
       if (f.all) {
         const all = lst(); if (!all.length) { X.did = false; return; }
         const r = yield ask(X, 'yn', 'snatch', all.map(i => ({ i })), opt, `Snatch ทั้งหมด ${all.length} ใบ?`);
         if (r < 0) { X.did = false; return; } chosen = all;
       } else chosen = yield* pickMany(st, X, f, lst, 'snatch', 'เลือกเป้าหมายที่จะ Snatch', opt);
-      if (chosen.length > 1) chosen = chosen.filter(j => !(AB[st.board[j].c].s.tog && st.board[j].k === st.board[j].o));
       if (!chosen.length) { X.did = false; return; }
-      doSnatch(st, X.idx, chosen, 'ยึด (ability)'); X.did = true; yield* flushBack(st, X.depth + 1); return;
+      const many = chosen.length > 1; const okc = [];
+      for (const j of chosen) { const w = immune(st, X.idx, j, true); const tg = many && AB[st.board[j].c].s.tog && st.board[j].k === st.board[j].o; if (w || tg) say(st, `${cn(st.board[j].c)} (${cellName(j)}) ยึดไม่ได้: ${tg ? 'ห้ามถูก Snatch พร้อม Momon อื่น' : w === 'ward' ? 'มี Ward' : w === 'shield' ? 'ถูกป้องกันจากความสามารถ' : 'ติดเงื่อนไขห้ามถูก Snatch'}`); else okc.push(j); }
+      const n = okc.length ? doSnatch(st, X.idx, okc, 'ยึด (ability)') : 0; X.did = n > 0; if (n) yield* flushBack(st, X.depth + 1); return;
     }
     UNSUP.add('SENT: ' + s0);
   }
@@ -454,14 +485,14 @@
   /* ---------- turn flow ---------- */
   function endCheck(st) {
     if (st.board.every(c => c)) return true;
-    return !st.hands[0].length && !st.hands[1].length && !st.ret.length && !st.voids[0].length && !st.voids[1].length;
+    return !st.hands[0].length && !st.hands[1].length && !st.voids[0].length && !st.voids[1].length;
   }
   /* 9.2 Void Fallback Summon: เจ้าของเทิร์นไม่มีการ์ดในมือแต่ Void ยังมี → คู่แข่งสุ่มการ์ดคว่ำหน้า 1 ใบจาก Void
      การ์ดนั้นถูก Reveal แล้วเจ้าของเทิร์น "ต้อง" Summon ลงช่องว่างที่เลือก (On Summon + Snatch Check ตามปกติ) ไม่ผ่านมือ */
   function voidFallback(st) {
     const p = st.turn, v = st.voids[p]; st.fb = null;
-    if (st.hands[p].length || !v.length || st.ret.some(r => r.p === p)) return false;
-    const k = Math.floor(rnd(st) * v.length), code = v.splice(k, 1)[0];
+    if (st.hands[p].length || !v.length) return false;
+    const k = Math.floor(rnd(st) * v.length), code = vtake(st, p, k);
     st.fb = { p, code }; st.last = null; st.refill = { p, cards: [code], at: st.mv };
     say(st, `${PN[1 - p]} สุ่มการ์ดจาก Void ของ ${PN[p]}: ${cn(code)} (Void Fallback Summon)`);
     return true;
@@ -472,7 +503,7 @@
     say(st, `จบเกม ${a}-${b} ${a === b ? '(เท่ากัน → First Player Token)' : ''} ผู้ชนะ ${PN[w]}`);
   }
   function advance(st) {
-    for (let i = 0; i < st.ret.length;) { const r = st.ret[i]; if (r.at === st.mv) { st.hands[r.p].push(r.code); st.ret.splice(i, 1); } else i++; }
+    for (let i = 0; i < st.ret.length;) { const r = st.ret[i]; if (r.at === st.mv) { const k = st.vt[r.p].indexOf(r.tag); if (k >= 0) { const code = vtake(st, r.p, k); st.hands[r.p].push(code); } else st.ret.splice(i, 1); } else i++; }
     st.mv++; st.turn = (st.start + st.mv) % 2;
     if (endCheck(st)) { finish(st); return; }
     voidFallback(st);
@@ -519,7 +550,8 @@
       if (pr.kind === 'cell' || pr.kind === 'yn') {
         if (pr.act === 'snatch' || pr.act === 'incite') {
           let b = -1, bv = -1e9;
-          pr.opts.forEach((o, k) => { const c = st.board[o.i]; const v = c ? CARD[c.c].p + (c.k !== pr.who ? 3 : 0) : 0; if (v > bv) { bv = v; b = k; } });
+          const sc = st.board[pr.src];
+          pr.opts.forEach((o, k) => { const c = st.board[o.i]; let v = c ? CARD[c.c].p + (c.k !== pr.who ? 3 : 0) : 0; if (pr.act === 'snatch' && c && sc && immune(st, pr.src, o.i, true)) v -= 1000; if (v > bv) { bv = v; b = k; } });
           return b;
         }
         if (pr.act === 'void') return -1;
